@@ -1,5 +1,3 @@
-# Yahoo-Finance-Research-Tool
-A tool build around the Python `yfinance` packoage for indepent market research
 ## How It Works
 YF Research Engine is a standalone browser app that builds a multi-horizon research report for any US-listed ticker, with no server of its own
 — it routes through a Cloudflare Worker proxy and several public data endpoints.
@@ -12,7 +10,8 @@ YF Research Engine is a standalone browser app that builds a multi-horizon resea
     — a local LLM can classify headlines instead of the built-in heuristic; if the call fails, the heuristic takes over silently.
 ### Proxy cascade Yahoo blocks most cross-origin browser requests. The app keeps an ordered list of routes and fails over automatically:
 1. Your Cloudflare Worker proxy (default: `yf-proxy.robert-dinero.workers.dev`), which handles Yahoo's cookie + crumb handshake server-side.
-2. If that field is cleared, an auto-cascade of public CORS proxies (allorigins, codetabs, corsproxy.io) with rotation starting from the last one that worked. Every candidate gets up to two retries with backoff on 429/5xx, and immediate failover on 401/403/404 or a network block, so a dead proxy doesn't stall a fetch.
+2. If that field is cleared, an auto-cascade of public CORS proxies (allorigins, codetabs, corsproxy.io) with rotation starting from the last one that worked. Every candidate gets up to two retries with backoff on 429/5xx, and immediate failover on 401/403/404 or a network block, so a dead proxy doesn't stall a fetch
+3.The Worker enforces a strict allow-list of upstream hosts (Yahoo Finance and GDELT only). All requests to disallowed domains are rejected with a 403 before any upstream fetch is attempted. CORS is currently open to all origins, which is a trade-off for a free-tier proxy.
 ### Headline classifier A negation-aware heuristic scores each headline as bullish, bearish, or neutral:
 - Whole-word keyword matching against five thematic taxonomies (geopolitical conflict, critical minerals/supply chain, cryptography/quantum/cyber, leadership/governance/legal, macro rates/liquidity).
 - Phrase-level bull/bear detection with clause splitting.
@@ -34,4 +33,3 @@ This app is built assuming **every input is untrusted**: dropped files, pasted J
 - **No secrets in the browser** — Yahoo's cookie/crumb authentication lives in the Cloudflare Worker; the browser only ever talks to the proxy URL and to optional, user-supplied keys (Finnhub, Ollama) that stay in `localStorage` and never leave the machine.
 - **Retry discipline** — retries are bounded (2 per route) with `Retry-After` respected, and non-retryable statuses (401/403/ 404, CORS blocks) fail over immediately instead of burning time.
 - **Stale-result guard** — a `fetchSeq` counter means a slow Live Fetch that finishes after a new report was loaded simply discards itself instead of overwriting what you're looking at.
-
