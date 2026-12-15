@@ -1,19 +1,21 @@
 // Only the endpoints the app actually calls.
-const YAHOO_PATHS = ["/v8/finance/chart/", "/v10/finance/quoteSummary/", "/v7/finance/options/", "/v1/finance/search"];
+const YAHOO_PREFIX_PATHS = ["/v8/finance/chart/", "/v10/finance/quoteSummary/", "/v7/finance/options/"];
+const YAHOO_EXACT_PATHS = ["/v1/finance/search"];
 const ALLOWED = {
-  "query1.finance.yahoo.com": YAHOO_PATHS,
-  "query2.finance.yahoo.com": YAHOO_PATHS,
-  "api.gdeltproject.org": ["/api/v2/doc/doc"]
+  "query1.finance.yahoo.com": { prefixes: YAHOO_PREFIX_PATHS, exact: YAHOO_EXACT_PATHS },
+  "query2.finance.yahoo.com": { prefixes: YAHOO_PREFIX_PATHS, exact: YAHOO_EXACT_PATHS },
+  "api.gdeltproject.org": { prefixes: [], exact: ["/api/v2/doc/doc"] }
 };
 const TIMEOUT_MS = 12000; // the app gives up at 15s
 const MAX_BODY_BYTES = 5 * 1024 * 1024; // 5 MiB cap against memory exhaustion
 
-// https only, default port, allow-listed host+path, no encoded traversal sequences.
+// https only, default port, no userinfo, allow-listed host+path, no encoded traversal sequences.
 export function isAllowed(u) {
-  if (u.protocol !== "https:" || u.port) return false;
+  if (u.protocol !== "https:" || u.port || u.username || u.password) return false;
   if (!Object.hasOwn(ALLOWED, u.hostname)) return false;
   if (/%2e|%2f|%5c/i.test(u.pathname)) return false;
-  return ALLOWED[u.hostname].some((p) => u.pathname.startsWith(p));
+  const rules = ALLOWED[u.hostname];
+  return rules.exact.includes(u.pathname) || rules.prefixes.some((p) => u.pathname.startsWith(p));
 }
 
 const needsCrumb = (u) =>
@@ -33,7 +35,7 @@ function resolveCorsOrigin(request, env = {}) {
   const allowed = raw.split(",").map((s) => s.trim()).filter(Boolean);
   const reqOrigin = request.headers.get("Origin") || "";
   if (allowed.includes(reqOrigin)) return { origin: reqOrigin, vary: true };
-  return { origin: allowed[0] || "null", vary: true };
+  return { origin: "null", vary: true };
 }
 
 function corsHeaders(request, env = {}, extra = {}) {
@@ -44,6 +46,7 @@ function corsHeaders(request, env = {}, extra = {}) {
     "Access-Control-Allow-Headers": "Content-Type, Accept, X-Proxy-Key",
     "X-Content-Type-Options": "nosniff",
     "Content-Security-Policy": "default-src 'none'; sandbox",
+    "Cache-Control": "no-store",
     ...extra
   };
   if (vary) headers["Vary"] = "Origin";
@@ -72,42 +75,47 @@ async function timingSafeStringEqual(a, b) {
 }
 
 function extractCookies(resp) {
-  if (typeof resp.headers.getSetCookie === "function") {
-    const list = resp.headers.getSetCookie();
-    if (list && list.length) {
-      return list.map((c) => c.split(";")[0].trim()).filter(Boolean).join("; ");
-    }
-  }
-  const rawSetCookie = resp.headers.get("set-cookie") || "";
-  return rawSetCookie
-    .split(/,(?=\s*[A-Za-z0-9_-]+=)/)
-    .map((part) => part.split(";")[0].trim())
-    .filter(Boolean)
-    .join("; ");
+  const list = typeof resp.headers.getSetCookie === "function" ? resp.headers.getSetCookie() : [];
+  return list.map((c) => c.split(";")[0].trim()).filter(Boolean).join("; ");
 }
 
 async function fetchFreshYahooAuth() {
   const now = Date.now();
+  // 1. Grab session cookie from fc.yahoo.com
   const initResp = await fetch("https://fc.yahoo.com", {
     headers: { "User-Agent": UA },
     redirect: "manual",
     signal: AbortSignal.timeout(TIMEOUT_MS)
   });
   const cookie = extractCookies(initResp);
-  if (!cookie) throw new Error("Failed to obtain Yahoo session cookie");
+  if (!cookie) {
+    throw new Error("Failed to obtain Yahoo session cookie");
+  }
 
+  // 2. Exchange cookie for crumb
   const crumbResp = await fetch("https://query1.finance.yahoo.com/v1/test/getcrumb", {
-    headers: { "User-Agent": UA, "Cookie": cookie, "Accept": "text/plain" },
+    headers: {
+      "User-Agent": UA,
+      "Cookie": cookie,
+      "Accept": "text/plain"
+    },
+    redirect: "manual",
     signal: AbortSignal.timeout(TIMEOUT_MS)
   });
-  if (!crumbResp.ok) throw new Error(`Failed to fetch Yahoo crumb (HTTP ${crumbResp.status})`);
-
+  if (!crumbResp.ok) {
+    throw new Error(`Failed to fetch Yahoo crumb (HTTP ${crumbResp.status})`);
+  }
   const crumb = (await crumbResp.text()).trim();
+  // Do not cache an empty reply or an error page as the crumb.
   if (!crumb || crumb.length > 64 || /[\s<{]/.test(crumb)) {
     throw new Error("Yahoo returned an invalid crumb");
   }
 
-  cachedAuth = { cookie, crumb, expiresAt: now + 20 * 60 * 1000 };
+  cachedAuth = {
+    cookie,
+    crumb,
+    expiresAt: now + 20 * 60 * 1000 // cache for 20 minutes
+  };
   return cachedAuth;
 }
 
@@ -116,9 +124,13 @@ async function getYahooAuth(forceRefresh = false) {
   if (!forceRefresh && cachedAuth.crumb && cachedAuth.cookie && now < cachedAuth.expiresAt) {
     return cachedAuth;
   }
-  if (forceRefresh) cachedAuth = { cookie: "", crumb: "", expiresAt: 0 };
+  if (forceRefresh) {
+    cachedAuth = { cookie: "", crumb: "", expiresAt: 0 };
+  }
   if (!authInFlight) {
-    authInFlight = fetchFreshYahooAuth().finally(() => { authInFlight = null; });
+    authInFlight = fetchFreshYahooAuth().finally(() => {
+      authInFlight = null;
+    });
   }
   return authInFlight;
 }
@@ -157,10 +169,11 @@ async function readBoundedText(resp, maxBytes = MAX_BODY_BYTES) {
 
 async function fetchUpstream(targetUrl, forceAuthRefresh = false) {
   let u = new URL(targetUrl);
+  // Follow redirects by hand so they cannot leave the allow-list.
   for (let hop = 0; hop < 4; hop++) {
     const headers = { "User-Agent": UA, "Accept": "application/json" };
     if (needsCrumb(u)) {
-      const auth = await getYahooAuth(forceAuthRefresh);
+      const auth = await getYahooAuth(forceAuthRefresh && hop === 0);
       u.searchParams.set("crumb", auth.crumb);
       headers["Cookie"] = auth.cookie;
     }
@@ -181,6 +194,8 @@ export default {
     if (request.method !== "GET") return jsonError(request, env, 405, "Only GET is supported");
 
     const reqUrl = new URL(request.url);
+
+    // Optional: set a PROXY_KEY secret (prefer X-Proxy-Key header; ?key= kept for backwards compatibility).
     if (env.PROXY_KEY) {
       const supplied = request.headers.get("X-Proxy-Key") || reqUrl.searchParams.get("key") || "";
       if (!supplied || !(await timingSafeStringEqual(supplied, env.PROXY_KEY))) {
@@ -203,12 +218,15 @@ export default {
 
     try {
       let upstream = await fetchUpstream(target, false);
+
+      // If Yahoo rejected a stale crumb/cookie, refresh once and retry
       if (needsCrumb(parsedTarget) && (upstream.status === 401 || upstream.status === 403)) {
         upstream = await fetchUpstream(target, true);
       }
 
       const body = await readBoundedText(upstream);
       const upstreamCt = (upstream.headers.get("content-type") || "").toLowerCase();
+      // Never serve active HTML from the Worker origin even if upstream returns an HTML error page.
       const safeCt = upstreamCt.includes("json")
         ? "application/json; charset=utf-8"
         : "text/plain; charset=utf-8";
@@ -218,6 +236,7 @@ export default {
         headers: corsHeaders(request, env, { "Content-Type": safeCt })
       });
     } catch (err) {
+      // Never echo the crumb back to the caller.
       return jsonError(request, env, 502, String(err.message).replace(/crumb=[^&\s]+/g, "crumb=***"));
     }
   }
