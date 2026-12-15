@@ -1,0 +1,122 @@
+================================================================================
+YAHOO FINANCE RESEARCH TOOL — SYSTEM, INPUT & WORKFLOW REQUIREMENTS
+================================================================================
+Repository: https://github.com/Gittin-It-0n/Yahoo-Finance-Research-Tool
+
+Standalone Viewer : yf_research_app.0.2.2.html
+Python CLI Engine : yf_research.0.1.2.py
+Optional Proxy    : worker.js (Cloudflare Worker, paste-in deploy)
+
+--------------------------------------------------------------------------------
+1. OVERVIEW & STAGE ARCHITECTURE
+--------------------------------------------------------------------------------
+
+  This repository is a standalone data-collection and inspection stage:
+  - yf_research.0.1.2.py produces deterministic, strict RFC 8259 JSON files
+    designed to feed downstream analysis, database ingestion, or multi-stage
+    research pipelines.
+  - yf_research_app.0.2.2.html is a self-contained single-file HTML viewer
+    that can inspect any JSON output from disk (drag-and-drop or paste) or run
+    on-the-spot browser fetches without a local server or build step.
+  - worker.js is an optional single-file Cloudflare Worker proxy for browser
+    fetches when Yahoo Finance blocks cross-origin crumb requests.
+
+--------------------------------------------------------------------------------
+2. STANDALONE BROWSER VIEWER REQUIREMENTS (yf_research_app.0.2.2.html)
+--------------------------------------------------------------------------------
+
+  - Runtime: Any modern browser (Firefox, Chrome/Chromium, Edge, Safari) with
+    JavaScript enabled.
+  - Build / External Assets: None. Zero CDN scripts, zero npm/Node required.
+  - Offline JSON Inspection: Works 100% locally via file drop or paste.
+  - Live Fetch (Optional):
+      * Default: Public CORS proxy cascade (allorigins, codetabs, corsproxy.io).
+      * Self-hosted (recommended): Paste worker.js into Cloudflare Workers
+        dashboard and enter its URL (and optional PROXY_KEY) in Settings.
+      * Finnhub (optional): Free API key stored only in browser localStorage.
+      * Ollama (optional): Local http://localhost:11434 (set OLLAMA_ORIGINS
+        if calling from a browser page).
+
+--------------------------------------------------------------------------------
+3. LOCAL PYTHON CLI REQUIREMENTS (yf_research.0.1.2.py)
+--------------------------------------------------------------------------------
+
+3.1 System Prerequisites
+  - Python 3.10 or newer (Python 3.10 - 3.12 recommended).
+  - Internet access to Yahoo Finance and (unless --no-gdelt) GDELT 2.0 Doc API.
+  - No C compiler or Node/npm required on standard platforms.
+
+3.2 Python Package Dependencies
+  - yfinance>=0.2.50   : Yahoo Finance fundamentals, 1y OHLCV history, options
+                         chains, institutional holders, and news feed (pulls
+                         pandas and numpy automatically).
+  - requests>=2.31.0   : Standard HTTP fallback for GDELT 2.0 and local Ollama.
+  - curl-cffi>=0.7.0   : Preferred TLS-impersonating HTTP client for auxiliary
+                         requests. Optional—if a prebuilt wheel is unavailable
+                         on your OS/arch (e.g. Alpine/musl or older ARM), omit
+                         it and yf_research.0.1.2.py falls back to requests.
+
+3.3 Cross-Platform Virtual Environment Setup & Execution
+
+  Linux / macOS (bash/zsh):
+    git clone https://github.com/Gittin-It-0n/Yahoo-Finance-Research-Tool
+    cd Yahoo-Finance-Research-Tool
+    python3 -m venv .venv
+    source .venv/bin/activate
+    python -m pip install --upgrade pip
+    pip install yfinance>=0.2.50 requests>=2.31.0 curl-cffi>=0.7.0
+
+  Windows (PowerShell):
+    git clone https://github.com/Gittin-It-0n/Yahoo-Finance-Research-Tool
+    cd Yahoo-Finance-Research-Tool
+    py -3 -m venv .venv
+    .\.venv\Scripts\Activate.ps1
+    python -m pip install --upgrade pip
+    pip install "yfinance>=0.2.50" "requests>=2.31.0" "curl-cffi>=0.7.0"
+
+  Windows (cmd.exe):
+    git clone https://github.com/Gittin-It-0n/Yahoo-Finance-Research-Tool
+    cd Yahoo-Finance-Research-Tool
+    py -3 -m venv .venv
+    .venv\Scripts\activate.bat
+    python -m pip install --upgrade pip
+    pip install "yfinance>=0.2.50" "requests>=2.31.0" "curl-cffi>=0.7.0"
+
+  Running the CLI:
+    python yf_research.0.1.2.py AAPL ./reports/
+    python yf_research.0.1.2.py AAPL ./reports/ --delay 2.0 --no-gdelt
+    python yf_research.0.1.2.py AAPL ./reports/ --ollama-model llama3.2
+
+  CLI Arguments:
+    ticker            Ticker symbol matching ^[A-Z0-9^][A-Z0-9.\-^=]{0,14}$
+    output            Optional output directory or explicit .json file path
+                      (default: ./<TICKER>_research_<YYYYMMDD>.json)
+    --delay           Minimum pacing delay in seconds for Yahoo (default: 2.0;
+                      GDELT enforced >= 5.5s whenever delay > 0)
+    --no-gdelt        Skip GDELT 2.0 Doc API queries (Yahoo news only)
+    --ollama-model    Optional local Ollama model for headline classification
+    --ollama-url      Ollama base URL (default: http://localhost:11434)
+
+  Exit Codes:
+    0 - Success (valid JSON written atomically and echoed to stdout)
+    1 - Transient network / rate-limit failure after bounded retries
+    2 - Parsing, ticker validation, missing dependency, or file I/O failure
+
+--------------------------------------------------------------------------------
+4. OUTPUT DATA CONTRACT (FOR DOWNSTREAM TASKS)
+--------------------------------------------------------------------------------
+
+  Each CLI run writes strict RFC 8259 JSON (NaN/Inf sanitized to null, written
+  atomically via mkstemp + fsync + os.replace) with top-level keys:
+    - ticker                                : Normalized uppercase ticker
+    - script_version                        : Engine version string ("0.1.2")
+    - generated_at_utc                      : ISO-8601 UTC timestamp
+    - data_architecture                     : Backends, sources, pacing delays
+    - company_profile                       : Price, currency, market cap, beta
+    - holdings_and_ownership                : Insider/inst %, short %, holders
+    - liquidity_metrics                     : Cash, ratios, OCF, FCF, FCF/Debt
+    - solvency_and_debt_metrics             : Debt, net debt, Debt/EBITDA, flags
+    - valuation_and_profitability           : P/E, PEG, margins, ROE, growth
+    - technical_and_volatility_context      : SMAs, 52W range, RV20/60, options
+    - geopolitical_and_catalyst_intelligence: Sentiment, themes, deduped news
+    - horizon_and_options_breakdown         : Short/mid/long scores & notes
