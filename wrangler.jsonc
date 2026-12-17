@@ -1,6 +1,6 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
-  "name": "yf-research",
+  "name": "yf-proxy",
   "main": "worker.js",
   "compatibility_date": "2026-12-17",
   "assets": {
